@@ -329,3 +329,47 @@ def test_from_files_takes_committed_circuits(tmp_path):
     assert block["rounds"] == 2
     report = _verify(doc, block, files, tmp_path)
     assert report["ok"], report
+
+
+def test_generate_stabilizer_gadget_verifies(tmp_path):
+    """A general stabilizer entry gets gadget memories the verifier accepts.
+
+    [[5,1,3]]: no data-qubit measurements, syndromes anchored by logical
+    gadgets, lint-clean DEMs, and a witness-backed claim.
+    """
+    doc = _doc("5-1-3")
+    block, files, family = ca.generate(doc, seed=0, max_candidates=2, seconds=30.0)
+    assert family == "stabilizer-gadget"
+    assert set(files) == {"memory_x.stim", "memory_z.stim"}
+    d = tmp_path / "circuits"
+    d.mkdir()
+    for name, text in files.items():
+        (d / name).write_text(text)
+    doc = copy.deepcopy(doc)
+    doc["circuit"] = block
+    report = cv.verify_circuit(doc, str(d))
+    assert report["ok"], report
+    assert report["earned_d_circ"]["d_circ"]["value"] >= 2
+    assert report["earned_d_circ"]["d_circ"]["value"] <= doc["distance"]["d"]
+
+
+@pytest.mark.parametrize("slug, rank", [("21-9-3", 17), ("14-6-3-b", 11), ("5-1-3", 2)])
+def test_stabilizer_frame_rank(slug, rank):
+    """The pure-Z and pure-X frames are fixed subspaces modulo S (PR 10582 review)."""
+    assert ca.stabilizer_frame_rank(_doc(slug)) == rank
+
+
+def test_generate_stabilizer_refuses_overlapping_frames():
+    """[[21,9,3]]: the two pure frames overlap, so no gadget pair reads all 2k logicals."""
+    with pytest.raises(ca.CircuitUnavailable, match="span 17 of the 18"):
+        ca.generate_stabilizer(_doc("21-9-3"), max_candidates=1, seconds=1.0)
+
+
+def test_pure_frames_quotient_by_every_pure_stabilizer():
+    """[[10,1,4]]: a pure-X stabilizer that no rref row is (PR 10582 review)."""
+    doc = _doc("10-1-4")
+    A, B, S = ca._stab_matrices(doc)
+    R, _ = ca.gf2.rref(S)
+    for basis in "ZX":
+        assert len(ca._pure_logical_supports(A, B, R, basis)) == doc["k"]
+    assert ca.stabilizer_frame_rank(doc) == 2 * doc["k"]
